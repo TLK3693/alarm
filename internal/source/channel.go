@@ -22,19 +22,28 @@ type Channel struct {
 
 // DefaultSources возвращает список каналов по умолчанию.
 // Порядок — как в спецификации: сначала общие, потом городские.
-// Возвращает список каналов по умолчанию: 3 общих + 6 городских. Функция, а не глобальная переменная — чтобы никто не мутировал список.
+// Возвращает список каналов по умолчанию:  общих + городских. Функция, а не глобальная переменная — чтобы никто не мутировал список.
 func DefaultSources() []Channel {
 	return []Channel{
 		// Общие каналы: город определяется из текста.
 		{URL: "https://t.me/s/lpr1_treugolnik", Name: "Lpr1Treugolnik"},
 		{URL: "https://t.me/s/kupolrussia", Name: "KupolRussia"},
 		{URL: "https://t.me/s/itsdonetsk", Name: "ItsDonetsk"},
+		{URL: "https://t.me/s/radarrussiia", Name: "Radarrussiia"},
+		{URL: "https://t.me/locatorru", Name: "Locatorru"},
+		{URL: "https://t.me/vrv_radar", Name: "RadarVRV"},
+		{URL: "https://t.me/kubanonru", Name: "KubanON"},
+		{URL: "https://t.me/bplarussiaru", Name: "Bplarussiaru"},
+		{URL: "https://t.me/sfetpotyn", Name: "BPLAKASSNODARSKIKRAI"},
 
 		// Городские каналы.
 		{URL: "https://t.me/s/Prikhodko1970", Name: "Prikhodko1970", City: "Горловка"},
 		{URL: "https://t.me/s/DonbassMediaGroup", Name: "DonbassMediaGroup", City: "Горловка"},
 		{URL: "https://t.me/s/gorlovkatyt", Name: "GorlovkaTyt", City: "Горловка"},
+		{URL: "https://t.me/gorlovka", Name: "GorlovkaSegodnya", City: "Горловка"},
 		{URL: "https://t.me/s/lpr1_Rostov_alarm", Name: "RostovAlarm", City: "Ростов-на-Дону"},
+		{URL: "https://t.me/etorostov", Name: "Etorostov", City: "Ростов-на-Дону"},
+		{URL: "https://t.me/news161ru", Name: "News161ru", City: "Ростов-на-Дону"},
 		{URL: "https://t.me/s/lpr1_Krasnodar_alarm", Name: "KrasnodarAlarm", City: "Краснодар"},
 		{URL: "https://t.me/s/radar_rschs_krd_adygea", Name: "RadarAdygea", City: "Новая Адыгея"},
 	}

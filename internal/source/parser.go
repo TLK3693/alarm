@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -34,19 +35,34 @@ type Parser struct {
 	client *http.Client
 }
 
-// NewParser создаёт парсер с HTTP-клиентом, настроенным на HTTP/2 и таймаут.
-// Создаёт HTTP-клиент с HTTP/2, таймаутом, лимитами idle-соединений.
+// NewParser создаёт парсер с HTTP-клиентом, настроенным на HTTP/2,
+// таймаут и IPv6-приоритет.
+//
+// IPv6 первым: у российских провайдеров IPv4 к t.me часто режется DPI
+// (TCP проходит, TLS нет), а IPv6 работает. Fallback на IPv4 — на случай
+// временной недоступности IPv6.
 func NewParser(timeout time.Duration) *Parser {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+
 	return &Parser{
 		client: &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
 				ForceAttemptHTTP2:     true,
-				MaxIdleConns:          16,
-				MaxIdleConnsPerHost:   4,
+				MaxIdleConns:          32,
+				MaxIdleConnsPerHost:   8,
 				IdleConnTimeout:       90 * time.Second,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ExpectContinueTimeout: 1 * time.Second,
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if conn, err := dialer.DialContext(ctx, "tcp6", addr); err == nil {
+						return conn, nil
+					}
+					return dialer.DialContext(ctx, "tcp4", addr)
+				},
 			},
 		},
 	}

@@ -12,13 +12,17 @@ package notifier
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"golang.org/x/time/rate"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
@@ -34,8 +38,9 @@ var _ io.Closer = (*Notifier)(nil)
 // Notifier отправляет сообщения в один Telegram-канал.
 // Если bot == nil — режим заглушки: Send ничего не делает.
 type Notifier struct {
-	bot    *tgbotapi.BotAPI
-	chatID int64
+	bot     *tgbotapi.BotAPI
+	chatID  int64
+	limiter *rate.Limiter // 20 сообщений в минуту
 }
 
 // New создаёт Notifier. Если token или chatID пусты — заглушка.
@@ -74,7 +79,13 @@ func New(token string, chatID int64) (*Notifier, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init bot: %w", err)
 	}
-	return &Notifier{bot: bot, chatID: chatID}, nil
+
+	return &Notifier{
+		bot:     bot,
+		chatID:  chatID,
+		limiter: rate.NewLimiter(rate.Every(3*time.Second), 1),
+	}, nil
+
 }
 
 // Enabled сообщает, работает ли Notifier в реальном режиме.
@@ -86,11 +97,12 @@ func (n *Notifier) Enabled() bool {
 // Send отправляет Alert в ленту. В режиме заглушки — no-op.
 // Контекст проверяется перед отправкой: если отменён, отправка пропускается.
 // Ошибки возвращаются обёрнутыми, логирует вызывающий.
+// Если rate limiter всё-таки пропустил 429 (например, Telegram ужесточил лимит), нужно подождать retry_after и повторить
 func (n *Notifier) Send(ctx context.Context, a alert.Alert) error {
 	if n.bot == nil {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
+	if err := n.limiter.Wait(ctx); err != nil {
 		return err
 	}
 
@@ -98,10 +110,48 @@ func (n *Notifier) Send(ctx context.Context, a alert.Alert) error {
 	msg.ParseMode = tgbotapi.ModeHTML
 	msg.DisableWebPagePreview = true
 
-	if _, err := n.bot.Send(msg); err != nil {
-		return fmt.Errorf("send %s: %w", a.Link, err)
+	const maxAttempts = 3
+	var lastErr error
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if _, err := n.bot.Send(msg); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+
+		retryAfter := extractRetryAfter(lastErr)
+		if retryAfter == 0 {
+			return lastErr // не 429 — не повторяем
+		}
+
+		slog.Warn("rate limited, waiting",
+			"retry_after_sec", retryAfter,
+			"attempt", attempt,
+		)
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(retryAfter) * time.Second):
+		}
 	}
-	return nil
+
+	return fmt.Errorf("send after %d attempts: %w", maxAttempts, lastErr)
+}
+
+// extractRetryAfter вытаскивает "retry after N" из ошибки tgbotapi.
+// Возвращает 0, если это не 429.
+func extractRetryAfter(err error) int {
+	if err == nil {
+		return 0
+	}
+	// В tgbotapi.Error есть поле RetryAfter
+	var apiErr *tgbotapi.Error
+	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+		return apiErr.RetryAfter
+	}
+	return 0
 }
 
 // Close освобождает ресурсы. В tgbotapi v5 нет явного Close —

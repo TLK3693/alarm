@@ -4,21 +4,21 @@
 // alert.Border, store.ExcelStore, notifier.Notifier) и выполняет один
 // цикл обработки в RunOnce. Порядок фаз фиксирован спецификацией:
 //
-//	A. Сбор: опрос каналов, фильтрация (Border → IsAlert → DetectCity).
-//	B. Проверка пустоты: если нечего писать — сохранить и выйти.
+//	A. Сбор: опрос каналов, фильтрация (Border → spam → alert → article → city).
+//	B. Сортировка по времени сообщения.
 //	C. Excel: AppendBatch (критично — при ошибке Border не трогаем).
-//	D. Border.Add + Notifier.Send (best-effort — ошибки только логируем).
+//	D. Notifier.Send → Border.Add (rate-limited, retry на 429).
 //	E. Excel.Save.
 //
 // Ошибки возвращаются только в критичных случаях (Excel). Всё остальное
-// логируется и не прерывает цикл: один упавший канал не ломает остальные,
-// одно неудачное уведомление не откатывает Border.
+// логируется и не прерывает цикл.
 package pipeline
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/alarm/internal/alert"
@@ -46,9 +46,6 @@ type Pipeline struct {
 //   - открывает ExcelStore (создаёт файл при необходимости);
 //   - читает последние cfg.BorderCap ссылок;
 //   - заполняет Border их ID — «бот помнит» предыдущий запуск.
-//
-// Возвращает ошибку, если Excel не открывается: без него нет ни истории,
-// ни восстановления очереди, дальше работать нельзя.
 func New(cfg config.Config, sources []source.Channel) (*Pipeline, error) {
 	excel, err := store.NewExcelStore(cfg.ExcelFile)
 	if err != nil {
@@ -99,17 +96,20 @@ func New(cfg config.Config, sources []source.Channel) (*Pipeline, error) {
 
 // RunOnce выполняет один цикл опроса и обработки.
 //
-// Возвращает ошибку только при неудачной записи в Excel (фаза C или E):
-// в этом случае Border не обновлён, при следующем цикле сообщения
-// запишутся повторно. Ошибки каналов, парсинга и отправки в ленту
-// логируются и не прерывают цикл.
+// Возвращает ошибку только при неудачной записи в Excel (фаза C или E).
+// Ошибки каналов, парсинга и отправки в ленту логируются и не прерывают цикл.
 func (p *Pipeline) RunOnce(ctx context.Context) error {
 	start := time.Now()
 
 	// Фаза A: сбор.
 	pending := p.collect(ctx)
 
-	// Фаза B: нечего писать.
+	// Фаза B: сортировка по времени сообщения.
+	slices.SortStableFunc(pending, func(a, b alert.Alert) int {
+		return a.Date.Compare(b.Date)
+	})
+
+	// Нечего писать.
 	if len(pending) == 0 {
 		if err := p.excel.Save(); err != nil {
 			return fmt.Errorf("save excel: %w", err)
@@ -123,13 +123,30 @@ func (p *Pipeline) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("append batch: %w", err)
 	}
 
-	// Фаза D: фиксация в Border и отправка (best-effort).
+	// Фаза D: отправка в ленту + фиксация в Border.
+	//
+	// Порядок: Send → Border.Add. При успехе — ID в Border.
+	// При провале после всех retry — тоже Add, чтобы не дублировать
+	// в Excel на следующем цикле, но логируем как ERROR.
+	//
+	// Такой порядок гарантирует: одно сообщение = одна строка в Excel =
+	// одна попытка отправки. При потере уведомления — оно в логе,
+	// а не спамит дублями.
+	sent, failed := 0, 0
 	for _, a := range pending {
-		p.border.Add(p.analyzer.ExtractID(a.Link))
-
-		if err := p.notifier.Send(ctx, a); err != nil {
-			slog.Warn("notify failed", "link", a.Link, "err", err)
+		if err := ctx.Err(); err != nil {
+			slog.Warn("send interrupted", "remaining", len(pending)-sent-failed)
+			break
 		}
+
+		id := p.analyzer.ExtractID(a.Link)
+		if err := p.notifier.Send(ctx, a); err != nil {
+			failed++
+			slog.Error("notify failed after retries", "link", a.Link, "err", err)
+		} else {
+			sent++
+		}
+		p.border.Add(id)
 	}
 
 	// Фаза E: сохранение.
@@ -139,6 +156,8 @@ func (p *Pipeline) RunOnce(ctx context.Context) error {
 
 	slog.Info("cycle done",
 		"new", len(pending),
+		"sent", sent,
+		"failed", failed,
 		"border", p.border.Len(),
 		"took", time.Since(start),
 	)
@@ -146,14 +165,6 @@ func (p *Pipeline) RunOnce(ctx context.Context) error {
 }
 
 // collect опрашивает все каналы и возвращает сообщения, прошедшие фильтр.
-//
-// Для каждого канала ошибка парсинга логируется и не прерывает обход.
-// Для каждого сообщения:
-//  1. Извлечь ID; пустой → пропуск.
-//  2. Border.Has(id) → пропуск (уже обработали).
-//  3. IsAlert(text) == false → пропуск (не тревога).
-//  4. DetectCity(text, ch.City): !ok → пропуск (общий канал без города).
-//  5. Добавить Alert в результат.
 func (p *Pipeline) collect(ctx context.Context) []alert.Alert {
 	var pending []alert.Alert
 
@@ -204,9 +215,7 @@ func (p *Pipeline) collect(ctx context.Context) []alert.Alert {
 	return pending
 }
 
-// Close освобождает ресурсы в порядке, обратном захвату:
-// Notifier → Parser → Excel. Последним закрываем Excel, чтобы успеть
-// сохранить данные, если что-то пошло не так выше.
+// Close освобождает ресурсы в порядке, обратном захвату.
 func (p *Pipeline) Close() error {
 	var firstErr error
 
