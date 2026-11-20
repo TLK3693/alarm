@@ -28,8 +28,11 @@ type Message struct {
 // Создаётся Pipeline после прогонки через Analyzer,
 // потребляется ExcelStore и Notifier.
 // Message + результаты анализа (City, AttackType). Создаётся в Pipeline после прогонки через Analyzer, потребляется ExcelStore и Notifier.
+// Alert — Message + результаты анализа. Создаётся в Pipeline,
+// потребляется ExcelStore, Notifier и stats.
 type Alert struct {
 	Message
 	City       string
+	Region     string
 	AttackType string
 }

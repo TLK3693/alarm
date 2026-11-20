@@ -200,3 +200,47 @@ func formatTime(t time.Time) string {
 	}
 	return t.Format("15:04:05")
 }
+
+// ReadLastDays читает все строки и возвращает Alert за последние N дней.
+// Читает весь файл — для 30 дней (≈15 000 строк) это несколько миллисекунд.
+func (s *ExcelStore) ReadLastDays(days int) ([]alert.Alert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.file.GetRows(_sheetName)
+	if err != nil {
+		return nil, fmt.Errorf("read rows: %w", err)
+	}
+
+	cutoff := time.Now().AddDate(0, 0, -days)
+	var out []alert.Alert
+
+	for i, row := range rows {
+		if i == 0 { // заголовок
+			continue
+		}
+		if len(row) <= _colText {
+			continue
+		}
+
+		dateStr := row[_colDate] + " " + row[_colTime]
+		dt, err := time.ParseInLocation("02.01.2006 15:04:05", dateStr, time.Local)
+		if err != nil || dt.Before(cutoff) {
+			continue
+		}
+
+		out = append(out, alert.Alert{
+			Message: alert.Message{
+				Link:    row[_colLink],
+				Date:    dt,
+				Channel: row[_colChannel],
+				Text:    row[_colText],
+			},
+			City:       row[_colCity],
+			Region:     alert.DetectRegion(row[_colCity]),
+			AttackType: row[_colAttackType],
+		})
+	}
+
+	return out, nil
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/alarm/internal/config"
 	"github.com/alarm/internal/notifier"
 	"github.com/alarm/internal/source"
+	"github.com/alarm/internal/stats"
 	"github.com/alarm/internal/store"
 )
 
@@ -207,6 +208,7 @@ func (p *Pipeline) collect(ctx context.Context) []alert.Alert {
 			pending = append(pending, alert.Alert{
 				Message:    m,
 				City:       city,
+				Region:     alert.DetectRegion(city),
 				AttackType: p.analyzer.DetectAttackType(m.Text),
 			})
 		}
@@ -233,4 +235,53 @@ func (p *Pipeline) Close() error {
 	}
 
 	return firstErr
+}
+
+func (p *Pipeline) Excel() *store.ExcelStore     { return p.excel }
+func (p *Pipeline) Notifier() *notifier.Notifier { return p.notifier }
+
+// SendStats генерирует и отправляет часовую статистику в ленту.
+// Вызывается из main раз в час в отдельной горутине.
+func (p *Pipeline) SendStats(ctx context.Context) {
+	records, err := p.excel.ReadLastDays(30)
+	if err != nil {
+		slog.Error("stats: read excel", "err", err)
+		return
+	}
+	if len(records) == 0 {
+		slog.Info("stats: no records")
+		return
+	}
+
+	now := time.Now()
+
+	// 1. Гистограмма по часам
+	if img, err := stats.HourlyReport(records, now); err != nil {
+		slog.Error("stats: hourly render", "err", err)
+	} else if err := p.notifier.SendPhoto(ctx, img, "📊 Сообщения по часам"); err != nil {
+		slog.Warn("stats: hourly send", "err", err)
+	}
+
+	// 2. Топ городов за 1 день
+	if img, err := stats.TopRegions(records, 1, now); err != nil {
+		slog.Error("stats: regions 1d render", "err", err)
+	} else if err := p.notifier.SendPhoto(ctx, img, "🏙 Топ городов за сутки"); err != nil {
+		slog.Warn("stats: regions 1d send", "err", err)
+	}
+
+	// 3. Топ городов за 30 дней
+	if img, err := stats.TopRegions(records, 30, now); err != nil {
+		slog.Error("stats: regions 30d render", "err", err)
+	} else if err := p.notifier.SendPhoto(ctx, img, "🏙 Топ городов за 30 дней"); err != nil {
+		slog.Warn("stats: regions 30d send", "err", err)
+	}
+
+	// 4. Теплокарты для каждого города (за 30 дней)
+	for cityName := range stats.CityGroups {
+		if img, err := stats.HeatmapReport(records, cityName, 30, now); err != nil {
+			slog.Error("stats: heatmap render", "city", cityName, "err", err)
+		} else if err := p.notifier.SendPhoto(ctx, img, fmt.Sprintf("🔥 Теплокарта: %s (30 дней)", cityName)); err != nil {
+			slog.Warn("stats: heatmap send", "city", cityName, "err", err)
+		}
+	}
 }

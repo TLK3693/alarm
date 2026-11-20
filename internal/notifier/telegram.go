@@ -212,3 +212,26 @@ func formatMessage(a alert.Alert) string {
 
 	return b.String()
 }
+
+// SendPhoto отправляет PNG-изображение из памяти в ленту.
+// Использует тот же rate limiter, что и Send.
+func (n *Notifier) SendPhoto(ctx context.Context, image []byte, caption string) error {
+	if n.bot == nil {
+		return nil
+	}
+
+	if err := n.limiter.Wait(ctx); err != nil {
+		return err
+	}
+
+	photo := tgbotapi.NewPhoto(n.chatID, tgbotapi.FileBytes{
+		Name:  "stats.png",
+		Bytes: image,
+	})
+	photo.Caption = caption
+
+	if _, err := n.bot.Send(photo); err != nil {
+		return fmt.Errorf("send photo: %w", err)
+	}
+	return nil
+}

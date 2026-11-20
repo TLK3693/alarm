@@ -5,6 +5,7 @@
 //   - настройка логгера;
 //   - создание Pipeline (внутри восстанавливается Border из Excel);
 //   - первый цикл сразу, дальше — по тикеру;
+//   - статистика в 08:00 и 20:00 МСК в отдельной горутине;
 //   - graceful shutdown по SIGINT / SIGTERM.
 //
 // os.Exit вызывается только здесь (Uber: Exit in Main). Все компоненты
@@ -77,6 +78,41 @@ func run() error {
 	if err := p.RunOnce(ctx); err != nil {
 		slog.Error("first run", "err", err)
 	}
+
+	// ВРЕМЕННО ДЛЯ ТЕСТА: раскомментируйте строку ниже, чтобы проверить
+	// генерацию графиков сразу при запуске, не дожидаясь 08:00 или 20:00.
+	p.SendStats(ctx)
+
+	// Горутина для генерации и отправки статистики в 08:00 и 20:00 МСК.
+	// Отдельная горутина нужна, чтобы отправка графиков (с учётом
+	// rate limiter'а) не блокировала основной цикл опроса каналов.
+	go func() {
+		msk := time.FixedZone("MSK", 3*3600)
+		for {
+			now := time.Now().In(msk)
+			var nextRun time.Time
+
+			// Вычисляем время следующего запуска (08:00 или 20:00)
+			if now.Hour() < 8 {
+				nextRun = time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, msk)
+			} else if now.Hour() < 20 {
+				nextRun = time.Date(now.Year(), now.Month(), now.Day(), 20, 0, 0, 0, msk)
+			} else {
+				// Если уже после 20:00 — следующий запуск завтра в 08:00
+				nextRun = time.Date(now.Year(), now.Month(), now.Day()+1, 8, 0, 0, 0, msk)
+			}
+
+			waitDuration := time.Until(nextRun)
+			slog.Info("stats scheduled", "next_run", nextRun.Format("02.01.2006 15:04"), "wait", waitDuration)
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(waitDuration):
+				p.SendStats(ctx)
+			}
+		}
+	}()
 
 	ticker := time.NewTicker(cfg.PollInterval)
 	defer ticker.Stop()
