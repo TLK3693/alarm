@@ -45,6 +45,7 @@ func DefaultSources() []Channel {
 		{URL: "https://t.me/etorostov", Name: "Etorostov", City: "Ростов-на-Дону"},
 		{URL: "https://t.me/news161ru", Name: "News161ru", City: "Ростов-на-Дону"},
 		{URL: "https://t.me/s/lpr1_Krasnodar_alarm", Name: "KrasnodarAlarm", City: "Краснодар"},
+		{URL: "https://t.me/chpkrasnodara", Name: "СHPKrasnodar", City: "Краснодар"},
 		{URL: "https://t.me/s/radar_rschs_krd_adygea", Name: "RadarAdygea", City: "Новая Адыгея"},
 	}
 }
