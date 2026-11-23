@@ -33,12 +33,13 @@ import (
 // Не потокобезопасен на уровне RunOnce — цикл должен вызываться
 // последовательно (одна горутина-тикер в main).
 type Pipeline struct {
-	sources  []source.Channel
-	parser   *source.Parser
-	analyzer *alert.Analyzer
-	border   *alert.Border
-	excel    *store.ExcelStore
-	notifier *notifier.Notifier
+	sources   []source.Channel
+	parser    *source.Parser
+	analyzer  *alert.Analyzer
+	border    *alert.Border
+	excel     *store.ExcelStore
+	notifier  *notifier.Notifier
+	textDedup *alert.TextDeduplicator
 }
 
 // New собирает Pipeline из конфига и источников.
@@ -85,13 +86,27 @@ func New(cfg config.Config, sources []source.Channel) (*Pipeline, error) {
 		slog.Info("notifier disabled (stub mode)")
 	}
 
+	// Восстанавливаем хеши текстов и городов (текст + город)
+	lastAlerts, err := excel.LastAlertsForDedup(cfg.BorderCap)
+	if err != nil {
+		_ = excel.Close()
+		return nil, fmt.Errorf("read last alerts for dedup: %w", err)
+	}
+
+	textDedup := alert.NewTextDeduplicator(cfg.BorderCap)
+	for _, a := range lastAlerts {
+		textDedup.IsDuplicate(a.Text, a.City)
+	}
+	slog.Info("text dedup restored", "ids", len(lastAlerts), "capacity", cfg.BorderCap)
+
 	return &Pipeline{
-		sources:  sources,
-		parser:   source.NewParser(cfg.HTTPTimeout),
-		analyzer: analyzer,
-		border:   border,
-		excel:    excel,
-		notifier: ntf,
+		sources:   sources,
+		parser:    source.NewParser(cfg.HTTPTimeout),
+		analyzer:  analyzer,
+		border:    border,
+		excel:     excel,
+		notifier:  ntf,
+		textDedup: textDedup,
 	}, nil
 }
 
@@ -202,6 +217,11 @@ func (p *Pipeline) collect(ctx context.Context) []alert.Alert {
 
 			city, ok := p.analyzer.DetectCity(m.Text, ch.City)
 			if !ok {
+				continue
+			}
+
+			// Проверяем на дубликат (текст + город)
+			if p.textDedup.IsDuplicate(m.Text, city) {
 				continue
 			}
 

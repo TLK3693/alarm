@@ -244,3 +244,43 @@ func (s *ExcelStore) ReadLastDays(days int) ([]alert.Alert, error) {
 
 	return out, nil
 }
+
+// LastAlertsForDedup возвращает последние n сообщений (только текст и город)
+// для инициализации TextDeduplicator при старте.
+func (s *ExcelStore) LastAlertsForDedup(n int) ([]alert.Alert, error) {
+	if n <= 0 {
+		return nil, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.file.GetRows(_sheetName)
+	if err != nil {
+		return nil, fmt.Errorf("read rows: %w", err)
+	}
+
+	start := len(rows) - n
+	if start < 1 {
+		start = 1
+	}
+	if start >= len(rows) {
+		return nil, nil
+	}
+
+	alerts := make([]alert.Alert, 0, n)
+	for _, row := range rows[start:] {
+		if _colText >= len(row) || _colCity >= len(row) {
+			continue
+		}
+		text := row[_colText]
+		if text == "" {
+			continue
+		}
+		alerts = append(alerts, alert.Alert{
+			Message: alert.Message{Text: text},
+			City:    row[_colCity],
+		})
+	}
+	return alerts, nil
+}
