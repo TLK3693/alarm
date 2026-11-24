@@ -33,13 +33,14 @@ import (
 // Не потокобезопасен на уровне RunOnce — цикл должен вызываться
 // последовательно (одна горутина-тикер в main).
 type Pipeline struct {
-	sources   []source.Channel
-	parser    *source.Parser
-	analyzer  *alert.Analyzer
-	border    *alert.Border
-	excel     *store.ExcelStore
-	notifier  *notifier.Notifier
-	textDedup *alert.TextDeduplicator
+	sources     []source.Channel
+	parser      *source.Parser
+	analyzer    *alert.Analyzer
+	border      *alert.Border
+	excel       *store.ExcelStore
+	notifier    *notifier.Notifier
+	textDedup   *alert.TextDeduplicator
+	mapCooldown *stats.MapCooldown
 }
 
 // New собирает Pipeline из конфига и источников.
@@ -100,17 +101,18 @@ func New(cfg config.Config, sources []source.Channel) (*Pipeline, error) {
 	slog.Info("text dedup restored", "ids", len(lastAlerts), "capacity", cfg.BorderCap)
 
 	return &Pipeline{
-		sources:   sources,
-		parser:    source.NewParser(cfg.HTTPTimeout),
-		analyzer:  analyzer,
-		border:    border,
-		excel:     excel,
-		notifier:  ntf,
-		textDedup: textDedup,
+		sources:     sources,
+		parser:      source.NewParser(cfg.HTTPTimeout),
+		analyzer:    analyzer,
+		border:      border,
+		excel:       excel,
+		notifier:    ntf,
+		textDedup:   textDedup,
+		mapCooldown: stats.NewMapCooldown(5 * time.Minute),
 	}, nil
 }
 
-// RunOnce выполняет один цикл опроса и обработки.
+// / RunOnce выполняет один цикл опроса и обработки.
 //
 // Возвращает ошибку только при неудачной записи в Excel (фаза C или E).
 // Ошибки каналов, парсинга и отправки в ленту логируются и не прерывают цикл.
@@ -161,6 +163,12 @@ func (p *Pipeline) RunOnce(ctx context.Context) error {
 			slog.Error("notify failed after retries", "link", a.Link, "err", err)
 		} else {
 			sent++
+			// Запускаем только если текстовое сообщение ушло успешно.
+			// MapCooldown проверит, не делали ли мы снимок для этого
+			// региона за последние 5 минут, чтобы не спамить канал.
+			if p.mapCooldown.CanTake(a.City) {
+				go p.sendMapScreenshot(ctx, a.City)
+			}
 		}
 		p.border.Add(id)
 	}
@@ -303,5 +311,30 @@ func (p *Pipeline) SendStats(ctx context.Context) {
 		} else if err := p.notifier.SendPhoto(ctx, img, fmt.Sprintf("🔥 Теплокарта: %s (30 дней)", cityName)); err != nil {
 			slog.Warn("stats: heatmap send", "city", cityName, "err", err)
 		}
+	}
+}
+
+func (p *Pipeline) sendMapScreenshot(ctx context.Context, region string) {
+	// Ждем 1 минуту, чтобы карта обновилась после тревоги
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(5 * time.Minute):
+	}
+
+	slog.Info("capturing map screenshot", "region", region)
+
+	// Используем отдельный контекст, чтобы скриншот не отменялся при остановке опроса
+	imgCtx := context.Background()
+	img, err := stats.CaptureRegion(imgCtx, region)
+	if err != nil {
+		slog.Error("map screenshot failed", "region", region, "err", err)
+		return
+	}
+
+	// Отправляем картинку в ленту
+	err = p.notifier.SendPhoto(ctx, img, fmt.Sprintf("🗺 Карта по региону: %s", region))
+	if err != nil {
+		slog.Warn("send map screenshot failed", "region", region, "err", err)
 	}
 }
