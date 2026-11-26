@@ -38,51 +38,64 @@ func (c *MapCooldown) CanTake(region string) bool {
 }
 
 var _regionCoords = map[string]string{
-	"Дебальцево":     "https://radar-map.ru/?z=11.50&lon=38.36083&lat=48.32934",
-	"Горловка":       "https://radar-map.ru/?z=12.35&lon=37.99693&lat=48.30",
-	"Ростов-на-Дону": "https://radar-map.ru/?z=10.00&lon=39.72&lat=47.23",
-	"Краснодар":      "https://radar-map.ru/?z=10.00&lon=38.95980&lat=45.03",
+	"Дебальцево":     "https://radar-map.ru/?z=12.50&lon=38.35119&lat=48.37500",
+	"Горловка":       "https://radar-map.ru/?z=13.77&lon=37.99825&lat=48.30527",
+	"Ростов-на-Дону": "https://radar-map.ru/?z=11.59&lon=39.74531&lat=47.20204",
+	"Краснодар":      "https://radar-map.ru/?z=12.17&lon=38.97216&lat=45.03209",
 }
 
-// _hideUIScript удаляет лишние элементы и заставляет карту пересчитать размер окна
 const _hideUIScript = `
 (function() {
-    document.querySelector('.top-chrome')?.remove();
-    document.querySelector('.feed__scroll')?.remove();
-    document.querySelector('.feed--overlay')?.remove();
-    document.querySelector('.site-footer')?.remove();
-    document.querySelectorAll('aside').forEach(el => el.remove());
-    document.querySelector('#newsTicker')?.remove();
-    document.querySelector('#serviceBanner')?.remove();
-
-    var style = document.createElement('style');
-    style.innerHTML = '.main, .map-wrap, #map { height: 100vh !important; width: 100vw !important; margin: 0 !important; padding: 0 !important; }';
-    document.head.appendChild(style);
-
+    // 1. Скрываем все элементы в body, кроме .main
+    Array.from(document.body.children).forEach(function(el) {
+        if (!el.classList.contains('main')) {
+            el.style.display = 'none';
+        }
+    });
+    
+    // 2. Внутри .main скрываем всё, кроме .map-wrap
+    var main = document.querySelector('.main');
+    if (main) {
+        Array.from(main.children).forEach(function(el) {
+            if (!el.classList.contains('map-wrap')) {
+                el.style.display = 'none';
+            }
+        });
+    }
+    
+    // 3. Внутри .map-wrap оставляем только #map
+    var mapWrap = document.querySelector('.map-wrap');
+    if (mapWrap) {
+        Array.from(mapWrap.children).forEach(function(el) {
+            if (el.id !== 'map') {
+                el.style.display = 'none';
+            }
+        });
+    }
+    
+    // 4. Заставляем #map занять весь экран
+    var map = document.getElementById('map');
+    if (map) {
+        map.style.position = 'fixed';
+        map.style.top = '0';
+        map.style.left = '0';
+        map.style.width = '100vw';
+        map.style.height = '100vh';
+        map.style.zIndex = '999999';
+        map.style.margin = '0';
+        map.style.padding = '0';
+    }
+    
+    // 5. Убираем скроллы и отступы у страницы
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.body.style.margin = '0';
+    document.body.style.padding = '0';
+    
+    // 6. Принудительно обновляем размер карты
     window.dispatchEvent(new Event('resize'));
 })();
 `
-
-func newBrowserContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancelTimeout := context.WithTimeout(ctx, timeout)
-
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.DisableGPU,
-		chromedp.NoSandbox,
-		chromedp.Flag("headless", true),
-		chromedp.WindowSize(1200, 800),
-	)
-
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, opts...)
-	taskCtx, cancelTask := chromedp.NewContext(allocCtx)
-
-	cancel := func() {
-		cancelTask()
-		cancelAlloc()
-		cancelTimeout()
-	}
-	return taskCtx, cancel
-}
 
 // CaptureRegion делает скриншот карты для указанного региона.
 func CaptureRegion(ctx context.Context, region string) ([]byte, error) {
@@ -100,27 +113,58 @@ func CaptureRegion(ctx context.Context, region string) ([]byte, error) {
 }
 
 func captureByURL(ctx context.Context, url string) ([]byte, error) {
-	taskCtx, cancel := newBrowserContext(ctx, 35*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	// 1. Открываем страницу и ждем загрузки карты
-	if err := chromedp.Do(taskCtx,
-		chromedp.Navigate(url),
-		chromedp.Sleep(5*time.Second),
-	); err != nil {
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, chromedp.DefaultExecAllocatorOptions[:]...)
+	defer cancelAlloc()
+
+	taskCtx, cancelTask := chromedp.NewContext(allocCtx)
+	defer cancelTask()
+
+	// 1. Устанавливаем размер видимой области 1280x720
+	if err := chromedp.Do(taskCtx, chromedp.EmulateViewport(1280, 720)); err != nil {
+		return nil, fmt.Errorf("set viewport: %w", err)
+	}
+
+	// 2. Навигация
+	if err := chromedp.Do(taskCtx, chromedp.Navigate(url)); err != nil {
 		return nil, fmt.Errorf("navigate: %w", err)
 	}
 
-	// 2. Удаляем лишний UI и даем карте подстроиться под 100vh
-	// В captureByURL (строка 116):
-	if err := chromedp.Do(taskCtx,
-		chromedp.Evaluate[chromedp.Void](_hideUIScript),
-		chromedp.Sleep(500*time.Millisecond),
-	); err != nil {
+	// 3. Скрываем лишний UI (ПЕРВЫЙ РАЗ - сразу после загрузки)
+	if _, err := chromedp.Run(taskCtx, chromedp.Evaluate[any](_hideUIScript)); err != nil {
 		slog.Warn("map shot: failed to hide UI", "err", err)
 	}
 
-	// 3. Скриншот
+	// 4. Ждем, пока OpenLayers отрисует тайлы карты
+	waitScript := `
+		new Promise((resolve) => {
+			let checks = 0;
+			const interval = setInterval(() => {
+				if (document.querySelector('#map canvas') || checks > 20) {
+					clearInterval(interval);
+					resolve(true);
+				}
+				checks++;
+			}, 500);
+		})
+	`
+	if _, err := chromedp.Run(taskCtx, chromedp.Evaluate[any](waitScript, chromedp.EvalAwaitPromise)); err != nil {
+		slog.Warn("map shot: wait for canvas failed", "err", err)
+	}
+
+	// 5. Скрываем UI ВТОРОЙ РАЗ (на случай, если элементы подгрузились позже)
+	if _, err := chromedp.Run(taskCtx, chromedp.Evaluate[any](_hideUIScript)); err != nil {
+		slog.Warn("map shot: failed to hide UI (second pass)", "err", err)
+	}
+
+	// 6. Дополнительная пауза для тайлов
+	if err := chromedp.Do(taskCtx, chromedp.Sleep(2*time.Second)); err != nil {
+		return nil, fmt.Errorf("sleep: %w", err)
+	}
+
+	// 7. Скриншот
 	buf, err := chromedp.Run(taskCtx, chromedp.CaptureScreenshot())
 	if err != nil {
 		return nil, fmt.Errorf("screenshot: %w", err)
@@ -130,38 +174,78 @@ func captureByURL(ctx context.Context, url string) ([]byte, error) {
 }
 
 func captureBySearch(ctx context.Context, region string) ([]byte, error) {
-	taskCtx, cancel := newBrowserContext(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, chromedp.DefaultExecAllocatorOptions[:]...)
+	defer cancelAlloc()
+
+	taskCtx, cancelTask := chromedp.NewContext(allocCtx)
+	defer cancelTask()
+
+	if err := chromedp.Do(taskCtx, chromedp.EmulateViewport(1280, 720)); err != nil {
+		return nil, fmt.Errorf("set viewport: %w", err)
+	}
+
 	// 1. Открываем главную страницу
-	if err := chromedp.Do(taskCtx,
-		chromedp.Navigate("https://radar-map.ru/"),
-		chromedp.Sleep(3*time.Second),
-	); err != nil {
+	if err := chromedp.Do(taskCtx, chromedp.Navigate("https://radar-map.ru/")); err != nil {
 		return nil, fmt.Errorf("navigate: %w", err)
 	}
 
-	// 2. Открываем поиск, вводим город и жмем Enter (до удаления UI!)
-	if err := chromedp.Do(taskCtx,
-		chromedp.Click("#btnGeoSearchToggle"),
-		chromedp.WaitVisible("#geoSearchCity"),
-		chromedp.SendKeys("#geoSearchCity", region),
-		chromedp.Sleep(1*time.Second),
-		chromedp.SendKeys("#geoSearchCity", "\r"),
-		chromedp.Sleep(4*time.Second), // Ждем перелета карты и загрузки тайлов
-	); err != nil {
-		return nil, fmt.Errorf("ui search: %w", err)
-	}
-
-	// 3. Теперь, когда карта на месте, удаляем лишние элементы
-	if err := chromedp.Do(taskCtx,
-		chromedp.Evaluate[chromedp.Void](_hideUIScript),
-		chromedp.Sleep(500*time.Millisecond),
-	); err != nil {
+	// 2. Скрываем UI (ПЕРВЫЙ РАЗ)
+	if _, err := chromedp.Run(taskCtx, chromedp.Evaluate[any](_hideUIScript)); err != nil {
 		slog.Warn("map shot: failed to hide UI", "err", err)
 	}
 
-	// 4. Скриншот
+	// 3. Кликаем по поиску
+	err := chromedp.Do(taskCtx,
+		chromedp.Sleep(2*time.Second),
+		chromedp.Click("#btnGeoSearchToggle"),
+		chromedp.Sleep(500*time.Millisecond),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("open search: %w", err)
+	}
+
+	// 4. Вводим название города и нажимаем Enter
+	err = chromedp.Do(taskCtx,
+		chromedp.WaitVisible("#geoSearchCity"),
+		chromedp.SendKeys("#geoSearchCity", region),
+		chromedp.Sleep(1*time.Second),
+		chromedp.SendKeys("#geoSearchCity", "\r"), // Enter
+	)
+	if err != nil {
+		return nil, fmt.Errorf("type region: %w", err)
+	}
+
+	// 5. Ждем, пока карта перелетит и отрисуется
+	waitScript := `
+		new Promise((resolve) => {
+			let checks = 0;
+			const interval = setInterval(() => {
+				if (document.querySelector('#map canvas') || checks > 20) {
+					clearInterval(interval);
+					resolve(true);
+				}
+				checks++;
+			}, 500);
+		})
+	`
+	if _, err := chromedp.Run(taskCtx, chromedp.Evaluate[any](waitScript, chromedp.EvalAwaitPromise)); err != nil {
+		slog.Warn("map shot: wait for canvas failed", "err", err)
+	}
+
+	// 6. Скрываем UI ВТОРОЙ РАЗ
+	if _, err := chromedp.Run(taskCtx, chromedp.Evaluate[any](_hideUIScript)); err != nil {
+		slog.Warn("map shot: failed to hide UI (second pass)", "err", err)
+	}
+
+	// 7. Дополнительная пауза
+	if err := chromedp.Do(taskCtx, chromedp.Sleep(2*time.Second)); err != nil {
+		return nil, fmt.Errorf("sleep: %w", err)
+	}
+
+	// 8. Скриншот
 	buf, err := chromedp.Run(taskCtx, chromedp.CaptureScreenshot())
 	if err != nil {
 		return nil, fmt.Errorf("screenshot: %w", err)

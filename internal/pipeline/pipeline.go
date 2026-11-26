@@ -315,7 +315,7 @@ func (p *Pipeline) SendStats(ctx context.Context) {
 }
 
 func (p *Pipeline) sendMapScreenshot(ctx context.Context, region string) {
-	// Ждем 1 минуту, чтобы карта обновилась после тревоги
+	// Ждем 5 минуту, чтобы карта обновилась после тревоги
 	select {
 	case <-ctx.Done():
 		return
