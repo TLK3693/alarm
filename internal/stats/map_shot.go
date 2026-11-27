@@ -38,9 +38,9 @@ func (c *MapCooldown) CanTake(region string) bool {
 }
 
 var _regionCoords = map[string]string{
-	"Дебальцево":     "https://radar-map.ru/?z=12.50&lon=38.35119&lat=48.37500",
-	"Горловка":       "https://radar-map.ru/?z=13.77&lon=37.99825&lat=48.30527",
-	"Ростов-на-Дону": "https://radar-map.ru/?z=11.59&lon=39.74531&lat=47.20204",
+	"Дебальцево":     "https://radar-map.ru/?z=11.47&lon=38.38127&lat=48.33929",
+	"Горловка":       "https://radar-map.ru/?z=12.47&lon=37.92854&lat=48.32105",
+	"Ростов-на-Дону": "https://radar-map.ru/?z=10.59&lon=39.74531&lat=47.2020",
 	"Краснодар":      "https://radar-map.ru/?z=12.17&lon=38.97216&lat=45.03209",
 }
 
