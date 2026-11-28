@@ -1,6 +1,4 @@
-# ==========================================
 # ЭТАП 1: Сборка Go-бинарника
-# ==========================================
 FROM golang:1.26-alpine AS builder
 
 # Устанавливаем рабочую директорию
@@ -20,9 +18,7 @@ COPY . .
 # Указываем точку входа ./cmd/bot
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /bot ./cmd/bot
 
-# ==========================================
 # ЭТАП 2: Финальный образ с Chromium
-# ==========================================
 # Используем официальный образ с headless Chromium для chromedp
 FROM chromedp/headless-shell:latest
 
