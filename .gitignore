@@ -1,4 +1,6 @@
 /.env
+/cmd/bot/.env
+alarm/cmd/bot/.env
 /go.sum
 /tmp
 /testdate.txt
